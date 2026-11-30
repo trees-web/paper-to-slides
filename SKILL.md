@@ -45,7 +45,8 @@ python scripts/extract_pdf.py --pdf <paper.pdf> --out /app/work/extract [--dpi 1
 ```
 - 产出 `fulltext.txt`、逐页 `pages/page-*.txt`、`page_images/page-*.png` 与 `manifest.json`。
 - 从 manifest 读取页数、检测到的图/表/公式编号及其所在页。
-- 若 PyMuPDF 可用，`manifest.figure_images` 给出每页嵌入位图的 PNG 与 bbox；**按页就近把位图配到图/表**，矢量图回退到 `page_images/` 整页图。
+- `manifest.figure_crops` 用图注坐标生成**矢量图/表格裁切候选**（含 bbox、caption、所在页）；先打开候选图核对编号与内容，再用于配图，不能把候选当已验证结果。
+- 若 PyMuPDF 可用，`manifest.figure_images` 给出每页嵌入位图的 PNG 与 bbox；按页就近配对。优先级：已核对的 `figure_crops` → 内嵌位图 → `page_images/` 整页图。
 - **逐页读正文**，不要只读摘要。把"示意图/原理图"与"实验数据图/表"分开标注，不把他人结果当本文结果。
 
 ### 第 2 步 提取主线（写进 outline 前先自问）
@@ -60,7 +61,7 @@ python scripts/extract_pdf.py --pdf <paper.pdf> --out /app/work/extract [--dpi 1
 - 每页一个主张；标题写成"主张"而不是"章节名"（如写成"方法 X 使误差下降 40%"而非"结果"）。
 - 单页 3–5 个要点，每条是可讲的短短语，不是长句；数字、单位、方法名、结论表述与原文一致。
 - 每页填写 `evidence`：`source_type`（figure/table/equation/section/paragraph/data/supplement）、`source_id`（如 `Fig. 3`、`Table 2`、`Eq. (7)`、`Sec. 3.2`）、`section`、`page`、`quote`（逐字数值/结论，不改写）、`confidence`。
-- 每页填 `type`（`title/outline/section/content/two_content/image/thanks`）；build_deck 按类型选模板中匹配的版式，图文页引用抽出的 `figure_images` 位图。
+- 每页填 `type`（`title/outline/section/content/two_content/image/thanks`）；build_deck 按类型选模板中匹配的版式，图文页优先引用已人工核对的 `figure_crops`。
 - 页数不超过 case 给定的上限；超限时优先合并支撑性细节进备注。
 
 ### 第 4 步 生成讲稿/备注（与页面文字分离）
@@ -86,7 +87,7 @@ python scripts/build_deck.py --outline /app/work/outline.json \
 - 默认 `replace`：**只保留模板设计，不残留模板示例页**；只有案例明确要求保留起始页时才用 `--template-mode append`。
 - 有模板时复用 slideMaster/slideLayout/theme/media：逐页按 `type` 选择匹配版式，并复用该版式的 title/body/pic 占位符几何；保留模板页面尺寸，标题、配色、页脚、字体规则不覆盖。
 - 无模板时用内置最小母版生成 16:9 可编辑 PPTX。
-- 长标题/高密度要点自动降字号；多图/大表格用 `two_content` 双栏或 `image` 图文布局，防止溢出与过度自动缩放。
+- 长标题/高密度要点自动降字号；多图/大表格用 `two_content` 双栏或 `image` 图文布局；图片按原始纵横比居中适配，不拉伸、不越界。
 - 每页页脚写入证据锚点，备注自动附上锚点与逐字引文；优先使用 python-pptx，否则用纯标准库 OOXML，二者输出等价可编辑。
 
 ### 第 7 步 渲染并检查（脚本：`scripts/render_deck.py`）
@@ -94,7 +95,8 @@ python scripts/build_deck.py --outline /app/work/outline.json \
 python scripts/render_deck.py --deck /app/output/deck.pptx --out /app/output [--dpi 120]
 ```
 - 生成 `deck.pdf` 与逐页 `previews/preview-*.png`。
-- **逐页看渲染图**，检查：文字是否溢出、字号是否过小、图是否错位、字体是否被替换、页脚/配色是否保留。
+- 先读 `render_manifest.json` 的 `checks`：PPTX/PDF/PNG 页数必须一致，不得有越界形状、空白页或 notesSlide 缺失；有异常先修复再重渲染。
+- **逐页看渲染图**，检查：文字是否溢出、字号是否过小、图是否错位或变形、字体是否被替换、页脚/配色是否保留。
 - 把渲染与版本记录写进 result.json 的 `change_record` / `sources`。
 
 ## 4. 汇总 result.json（脚本：`scripts/write_result.py`）
@@ -149,7 +151,7 @@ python scripts/render_deck.py --deck /app/work/example.pptx --out /app/work
 3. 数字、单位、方法名、结论是否与原文一致，未改写？
 4. 备注是否补充了过渡与备用证据，而不是复述页面文字？
 5. 模板母版/版式/主题/页脚是否保留？
-6. 渲染 PDF/PNG 是否已生成且逐页检查过？
+6. 渲染 PDF/PNG 是否已生成且逐页检查过，`render_manifest.checks` 是否无页数不一致、越界、空白页？
 7. `result.json` 是否包含 output_contract 全部字段 + case_id + status + sources + uncertainty + change_record？
 8. `quality_report.json` 是否无 `errors`，且 `evidence_map.json` / `notes.md` 与实际页数一致？
 9. 任何 partial/failed 是否已写明具体局限与真实原因？
