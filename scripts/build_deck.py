@@ -56,6 +56,41 @@ def _weighted_len(text):
     return sum(2 if ord(ch) > 127 else 1 for ch in str(text or ""))
 
 
+def _image_size(path):
+    """Return pixel dimensions without requiring Pillow (PNG/GIF; Pillow for other formats)."""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return im.size
+    except Exception:
+        pass
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+        if head.startswith(b"\x89PNG\r\n\x1a\n") and len(head) >= 24:
+            return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+        if head[:6] in (b"GIF87a", b"GIF89a") and len(head) >= 10:
+            return int.from_bytes(head[6:8], "little"), int.from_bytes(head[8:10], "little")
+    except Exception:
+        pass
+    return None
+
+
+def _fit_box(box, size):
+    """Fit an image inside a layout box while preserving aspect ratio."""
+    if not size or not size[0] or not size[1]:
+        return box
+    x, y, cx, cy = box
+    ratio = size[0] / size[1]
+    if cx / cy > ratio:
+        new_cy = cy
+        new_cx = int(cy * ratio)
+    else:
+        new_cx = cx
+        new_cy = int(cx / ratio)
+    return x + (cx - new_cx) // 2, y + (cy - new_cy) // 2, new_cx, new_cy
+
+
 def _font_sizes(slide):
     """Conservative sizes for long titles and dense slides (PowerPoint units: 1/100 pt)."""
     title_n = _weighted_len(slide.get("title"))
@@ -345,8 +380,8 @@ def _slide_geometry(stype, has_img, has_bullets, layout):
             out["body"] = b1 if has_bullets else None
         else:
             if has_bullets:
-                out["img"] = (int(0.60 * W), int(0.27 * H), int(0.35 * W), int(0.66 * H))
-                out["body"] = (int(0.07 * W), int(0.27 * H), int(0.50 * W), int(0.66 * H))
+                out["img"] = (int(0.58 * W), int(0.25 * H), int(0.39 * W), int(0.67 * H))
+                out["body"] = (int(0.07 * W), int(0.27 * H), int(0.47 * W), int(0.64 * H))
             else:
                 out["img"] = (int(0.10 * W), int(0.30 * H), int(0.80 * W), int(0.62 * H))
     elif has_img and stype == "two_content":
@@ -385,7 +420,8 @@ def _slide_xml(slide, has_img, layout):
                                       [(b, body_size, False, True) for b in bullets], idx=1))
             sid += 1
     if has_img and geo.get("img"):
-        shapes.append(_picture(sid, "Picture %d" % sid, "rId2", *geo["img"]))
+        box = _fit_box(geo["img"], _image_size(slide.get("image")))
+        shapes.append(_picture(sid, "Picture %d" % sid, "rId2", *box))
         sid += 1
     evidence = _evidence_text(slide)
     if evidence:
@@ -627,7 +663,10 @@ def build_with_pptx(outline, template, out, template_mode="replace"):
                 if pic_phs:
                     pic_phs[0].insert_picture(img)
                 else:
-                    s.shapes.add_picture(img, Emu(int(0.60 * SLIDE_W)), Emu(int(0.27 * SLIDE_H)), width=Emu(int(0.35 * SLIDE_W)))
+                    box = _fit_box((int(0.60 * prs.slide_width), int(0.27 * prs.slide_height),
+                                    int(0.35 * prs.slide_width), int(0.66 * prs.slide_height)),
+                                   _image_size(img))
+                    s.shapes.add_picture(img, Emu(box[0]), Emu(box[1]), width=Emu(box[2]), height=Emu(box[3]))
             except Exception:
                 pass
         evidence = _evidence_text(slide)
