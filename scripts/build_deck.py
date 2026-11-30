@@ -52,6 +52,42 @@ def esc(s):
     return escape(str(s), {'"': "&quot;"})
 
 
+def _weighted_len(text):
+    return sum(2 if ord(ch) > 127 else 1 for ch in str(text or ""))
+
+
+def _font_sizes(slide):
+    """Conservative sizes for long titles and dense slides (PowerPoint units: 1/100 pt)."""
+    title_n = _weighted_len(slide.get("title"))
+    title_size = 2800 if title_n <= 70 else 2400 if title_n <= 110 else 2000
+    bullets = slide.get("bullets") or []
+    body_n = sum(_weighted_len(b) for b in bullets)
+    body_size = 1800
+    if len(bullets) > 5 or body_n > 260:
+        body_size = 1600
+    if len(bullets) > 7 or body_n > 430:
+        body_size = 1400
+    return title_size, body_size
+
+
+def _evidence_text(slide, include_quote=False):
+    ev = slide.get("evidence") or {}
+    if not isinstance(ev, dict):
+        return ""
+    parts = []
+    if ev.get("source_id"):
+        parts.append(str(ev["source_id"]))
+    if ev.get("page"):
+        parts.append("p.%s" % ev["page"])
+    if ev.get("section"):
+        parts.append("§%s" % str(ev["section"]).lstrip("§"))
+    label = "证据锚点：" + " · ".join(parts) if parts else ""
+    quote = str(ev.get("quote") or "").strip()
+    if include_quote and quote:
+        label += ("\n" if label else "") + "逐字引文：" + quote
+    return label
+
+
 def _xfrm(x, y, cx, cy):
     return ('<a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm>' % (x, y, cx, cy))
 
@@ -327,10 +363,11 @@ def _slide_xml(slide, has_img, layout):
     bullets = slide.get("bullets") or []
     has_bullets = bool(bullets)
     geo = _slide_geometry(stype, has_img, has_bullets, layout)
+    title_size, body_size = _font_sizes(slide)
     shapes = []
     sid = 2
     shapes.append(_text_shape(sid, "Title 1", "title", *geo["title"],
-                              [(slide.get("title") or "", 2800, True, False)]))
+                              [(slide.get("title") or "", title_size, True, False)]))
     sid += 1
     if not geo.get("show_title_only") and has_bullets:
         if stype == "two_content" and geo.get("body2"):
@@ -338,17 +375,24 @@ def _slide_xml(slide, has_img, layout):
             left = bullets[:half]
             right = bullets[half:]
             shapes.append(_text_shape(sid, "Content Placeholder 2", "body", *geo["body"],
-                                      [(b, 1800, False, True) for b in left], idx=1))
+                                      [(b, body_size, False, True) for b in left], idx=1))
             sid += 1
             shapes.append(_text_shape(sid, "Content Placeholder 3", "body", *geo["body2"],
-                                      [(b, 1800, False, True) for b in right], idx=2))
+                                      [(b, body_size, False, True) for b in right], idx=2))
             sid += 1
         elif geo.get("body"):
             shapes.append(_text_shape(sid, "Content Placeholder 2", "body", *geo["body"],
-                                      [(b, 1800, False, True) for b in bullets], idx=1))
+                                      [(b, body_size, False, True) for b in bullets], idx=1))
             sid += 1
     if has_img and geo.get("img"):
         shapes.append(_picture(sid, "Picture %d" % sid, "rId2", *geo["img"]))
+        sid += 1
+    evidence = _evidence_text(slide)
+    if evidence:
+        shapes.append(_text_shape(sid, "Evidence Source", None,
+                                  int(0.07 * SLIDE_W), int(0.935 * SLIDE_H),
+                                  int(0.86 * SLIDE_W), int(0.045 * SLIDE_H),
+                                  [(evidence, 1000, False, False)]))
         sid += 1
     spTree = ('<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
               '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/>'
@@ -399,7 +443,8 @@ def _insert_content_types(ct_xml, overrides, defaults):
 
 
 # --- main pure-stdlib writer ---
-def build_oo_xml(outline, template, out):
+def build_oo_xml(outline, template, out, template_mode="replace"):
+    global SLIDE_W, SLIDE_H
     slides = outline.get("slides") or []
     if not slides:
         raise ValueError("outline has no slides")
@@ -409,6 +454,13 @@ def build_oo_xml(outline, template, out):
         pres_xml = parts.get("ppt/presentation.xml", b"").decode("utf-8", "replace")
         pres_rels = parts.get("ppt/_rels/presentation.xml.rels", b"").decode("utf-8", "replace")
         ct_xml = parts.get("[Content_Types].xml", b"").decode("utf-8", "replace")
+        sz = re.search(r'<p:sldSz[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"', pres_xml)
+        if sz:
+            SLIDE_W, SLIDE_H = int(sz.group(1)), int(sz.group(2))
+        if template_mode == "replace":
+            # Use the template as a design package, not as extra content pages.
+            pres_xml = re.sub(r'<p:sldId\b[^>]*/>', "", pres_xml)
+            pres_rels = re.sub(r'<Relationship(?=[^>]*Type="%s")[^>]*/>' % re.escape(RT_SLIDE), "", pres_rels)
         layouts = _discover_layouts(parts)
     else:
         parts = {
@@ -463,7 +515,11 @@ def build_oo_xml(outline, template, out):
         srels.append(_rel("rId3", RT_NOTESSLIDE, "../notesSlides/notesSlide%d.xml" % num))
         parts["ppt/slides/_rels/slide%d.xml.rels" % num] = _rels_xml(srels).encode("utf-8")
 
-        parts["ppt/notesSlides/notesSlide%d.xml" % num] = _notes_xml(slide.get("notes") or "").encode("utf-8")
+        notes = (slide.get("notes") or "").strip()
+        evidence_note = _evidence_text(slide, include_quote=True)
+        if evidence_note and evidence_note not in notes:
+            notes = (notes + "\n\n" + evidence_note).strip()
+        parts["ppt/notesSlides/notesSlide%d.xml" % num] = _notes_xml(notes).encode("utf-8")
         parts["ppt/notesSlides/_rels/notesSlide%d.xml.rels" % num] = _rels_xml([
             _rel("rId1", RT_SLIDE, "../slides/slide%d.xml" % num)]).encode("utf-8")
 
@@ -492,13 +548,20 @@ def build_oo_xml(outline, template, out):
 
 
 # --- python-pptx path (higher fidelity when available) ---
-def build_with_pptx(outline, template, out):
+def build_with_pptx(outline, template, out, template_mode="replace"):
     from pptx import Presentation
-    from pptx.util import Emu
+    from pptx.util import Emu, Pt
     from pptx.enum.shapes import PP_PLACEHOLDER
-    prs = Presentation(template) if template and os.path.exists(template) else Presentation()
-    prs.slide_width = Emu(SLIDE_W)
-    prs.slide_height = Emu(SLIDE_H)
+    has_template = bool(template and os.path.exists(template))
+    prs = Presentation(template) if has_template else Presentation()
+    if not has_template:
+        prs.slide_width = Emu(SLIDE_W)
+        prs.slide_height = Emu(SLIDE_H)
+    elif template_mode == "replace":
+        # Remove sample/starting pages from the slide list while retaining the design.
+        for sld_id in list(prs.slides._sldIdLst):
+            prs.part.drop_rel(sld_id.rId)
+            prs.slides._sldIdLst.remove(sld_id)
     layouts = list(prs.slide_layouts)
 
     def pick(stype):
@@ -567,7 +630,21 @@ def build_with_pptx(outline, template, out):
                     s.shapes.add_picture(img, Emu(int(0.60 * SLIDE_W)), Emu(int(0.27 * SLIDE_H)), width=Emu(int(0.35 * SLIDE_W)))
             except Exception:
                 pass
-        notes = slide.get("notes") or ""
+        evidence = _evidence_text(slide)
+        if evidence:
+            try:
+                box = s.shapes.add_textbox(Emu(int(0.07 * prs.slide_width)), Emu(int(0.935 * prs.slide_height)),
+                                           Emu(int(0.86 * prs.slide_width)), Emu(int(0.045 * prs.slide_height)))
+                box.text_frame.text = evidence
+                for p in box.text_frame.paragraphs:
+                    for run in p.runs:
+                        run.font.size = Pt(10)
+            except Exception:
+                pass
+        notes = (slide.get("notes") or "").strip()
+        evidence_note = _evidence_text(slide, include_quote=True)
+        if evidence_note and evidence_note not in notes:
+            notes = (notes + "\n\n" + evidence_note).strip()
         if notes:
             s.notes_slide.notes_text_frame.text = notes
     prs.save(out)
@@ -579,14 +656,16 @@ def main():
     ap.add_argument("--outline", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--template", default=None)
+    ap.add_argument("--template-mode", choices=["replace", "append"], default="replace",
+                    help="replace: retain only the template design; append: keep its existing slides too")
     args = ap.parse_args()
     outline = json.load(open(args.outline, encoding="utf-8"))
     try:
         import pptx  # noqa: F401
-        build_with_pptx(outline, args.template, args.out)
+        build_with_pptx(outline, args.template, args.out, args.template_mode)
         print("built_with=python-pptx")
     except Exception:
-        build_oo_xml(outline, args.template, args.out)
+        build_oo_xml(outline, args.template, args.out, args.template_mode)
         print("built_with=pure-ooxml")
 
 
