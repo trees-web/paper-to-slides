@@ -45,6 +45,16 @@ def contract_keys(case):
                                 "expected_artifacts", "expectedArtifacts"})
     if isinstance(contract, dict):
         return list(contract.keys())
+    if isinstance(contract, list):
+        keys = []
+        for item in contract:
+            if isinstance(item, str):
+                keys.append(item)
+            elif isinstance(item, dict):
+                key = item.get("name") or item.get("key") or item.get("field") or item.get("id")
+                if key:
+                    keys.append(str(key))
+        return keys
     return []
 
 
@@ -98,7 +108,7 @@ def main():
     args = ap.parse_args()
 
     case = json.load(open(args.case, encoding="utf-8"))
-    case_id = case.get("case_id") or case.get("caseId") or case.get("id")
+    case_id = case.get("case_id") or case.get("caseId") or case.get("id") or deep_find(case, {"case_id", "caseId"})
     keys = contract_keys(case)
     values = json.load(open(args.values, encoding="utf-8")) if args.values and os.path.exists(args.values) else {}
     files = list_files(args.out_dir)
