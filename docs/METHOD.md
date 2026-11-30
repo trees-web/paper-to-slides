@@ -1,6 +1,6 @@
 # paper-to-slides — 使用与方法说明（METHOD）
 
-版本：1.0（与提交的 `SKILL.md`、`scripts/` 一致）
+版本：2.0（与提交的 `SKILL.md`、`scripts/` 一致）
 
 ## 1. 用途与适用条件
 
@@ -14,8 +14,9 @@
 
 ```
 SKILL.md                       Skill 本体（流程与规则）
-scripts/build_deck.py          大纲 JSON → 可编辑 PPTX（模板原位追加 / 纯标准库 OOXML）
-scripts/extract_pdf.py         PDF → 全文 + 逐页文本 + 图/表/公式定位 + 页面渲染
+scripts/build_deck.py          大纲 JSON → 可编辑 PPTX（模板版式/占位符适配 / 纯标准库 OOXML）
+scripts/extract_pdf.py         PDF → 全文 + 逐页文本 + 图/表/公式定位 + 页面/嵌入图渲染
+scripts/validate_outline.py    证据与引文校验 → evidence_map + notes + quality_report
 scripts/render_deck.py         PPTX → PDF + 逐页 PNG 预览（LibreOffice + poppler）
 scripts/write_result.py        case 输出契约 + 状态 → result.json
 schemas/outline.schema.json    页级大纲 JSON Schema
@@ -37,8 +38,8 @@ docs/METHOD.md                 本文档
 输出（写入 `/app/output`）：
 - `deck.pptx` —— 可编辑演示文件（页级结构、主张、图、备注、模板结果）。
 - `deck.pdf`、`previews/preview-*.png` —— 真实渲染预览。
-- `evidence_map.json` —— 每页内容对应论文图/表/章节/数据的映射。
-- `outline.json` —— 页级大纲（含每页主张与证据）。
+- `evidence_map.json`、`notes.md`、`outline.json` —— 由校验器从同一份大纲导出，避免多处手工维护导致不一致。
+- `quality_report.json` —— 页数、证据覆盖、引文所在页、数字保留、备注与图片路径检查。
 - `result.json` —— output_contract 全部字段 + case_id + status + sources + uncertainty + change_record + artifacts。
 
 ## 4. 关键方法
@@ -47,8 +48,9 @@ docs/METHOD.md                 本文档
 2. **页结构与信息分层**：每页一个主张，3–5 个可讲短语，控制单页信息密度。
 3. **图表引用与证据保留**：每页 `evidence` 记录 `source_type/source_id/section/page/quote/confidence`，编号、单位、图注、条件与原文一致。
 4. **讲稿与页面分离**：备注写过渡、强调点、备用证据，不复述页面文字。
-5. **模板约束与版面适配**：复用模板 slideMaster/slideLayout/theme/media；长标题、多图、大表格用"要点 + 图"布局。
+5. **模板约束与版面适配**：按页类型选择模板版式并复用 title/body/pic 占位符几何，保留模板页面尺寸；默认移除模板示例页，长标题与高密度要点自动降字号。
 6. **导出渲染与可编辑性**：LibreOffice 导出 PDF，逐页 PNG 预览，逐页检查溢出/字号/字体/版式。
+7. **独立校验**：引文必须在所引页逐字出现，数字不得在所引页缺失；图表编号、页码上限、图片路径、备注重复与信息密度均写入质量报告。
 
 ## 5. 完整调用流程
 
@@ -58,14 +60,17 @@ python scripts/extract_pdf.py --pdf paper.pdf --out work/extract
 
 # 2) 读 case.json + task.md，写 work/outline.json（按 schemas/outline.schema.json）
 
-# 3) 生成可编辑 PPTX（有模板则原位追加，保留模板设计）
-python scripts/build_deck.py --outline work/outline.json \
-  --template template.pptx --out output/deck.pptx
+# 3) 校验证据并导出 evidence_map / notes / quality_report
+python scripts/validate_outline.py --outline work/outline.json --extract work/extract --out output
 
-# 4) 渲染预览并检查
+# 4) 生成可编辑 PPTX（默认只保留模板设计，不残留示例页）
+python scripts/build_deck.py --outline work/outline.json \
+  --template template.pptx --out output/deck.pptx --template-mode replace
+
+# 5) 渲染预览并检查
 python scripts/render_deck.py --deck output/deck.pptx --out output
 
-# 5) 写 result.json（values.json 显式填 output_contract 字段）
+# 6) 写 result.json（values.json 显式填 output_contract 字段）
 python scripts/write_result.py --case /input/case.json --out-dir output \
   --values work/values.json --status ok --sources work/sources.json \
   --uncertainty work/uncertainty.json --change-record work/change_record.json
