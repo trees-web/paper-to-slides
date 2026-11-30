@@ -32,7 +32,7 @@ description: >
 2. **每页可回溯**到论文的图、表、章节、公式或数据（编号、单位、图注、条件不被改写）。
 3. **成品可在指定模板与软件版本中打开、播放、编辑**，并能由他人按记录复跑出同一版式。
 
-## 3. 六步方法
+## 3. 工作流程（第 0–7 步）
 
 ### 第 0 步 读输入，定契约
 1. 读 `/input/case.json`，提取：`case_id`、论文/材料路径、模板路径、`output_contract` 字段、观众、时长、页数上限、来源/不确定性规则。
@@ -69,17 +69,27 @@ python scripts/extract_pdf.py --pdf <paper.pdf> --out /app/work/extract [--dpi 1
 - 本页强调点（口头强调，而不是复述页面文字）；
 - 被问到时能补充的证据（备用数字、对照组、限制）。
 
-### 第 5 步 按模板生成可编辑文件（脚本：`scripts/build_deck.py`）
+### 第 5 步 校验大纲与证据（脚本：`scripts/validate_outline.py`）
+```bash
+python scripts/validate_outline.py --outline /app/work/outline.json \
+  --extract /app/work/extract --out /app/output
+```
+- 生成 `evidence_map.json`、`notes.md`、`outline.json`、`quality_report.json`。
+- 必须处理全部 `errors`：缺证据、页码越界、引文不在所引页、页数超限、图片路径无效。图表编号未被自动检测到时按 `warnings` 人工回看页图。
+- 不用改写引文来“通过”校验；若 PDF 文本层断词导致误报，回到页图核对，并在 `uncertainty` 记录。
+
+### 第 6 步 按模板生成可编辑文件（脚本：`scripts/build_deck.py`）
 ```bash
 python scripts/build_deck.py --outline /app/work/outline.json \
-  --template <template.pptx> --out /app/output/deck.pptx
+  --template <template.pptx> --out /app/output/deck.pptx [--template-mode replace]
 ```
-- 有模板时**原位追加页面并复用模板的 slideMaster/slideLayout/theme/media**：逐页按 `type` 选择匹配版式，并复用该版式的 title/body/pic 占位符几何（标题、配色、页脚、字体规则不覆盖）。
+- 默认 `replace`：**只保留模板设计，不残留模板示例页**；只有案例明确要求保留起始页时才用 `--template-mode append`。
+- 有模板时复用 slideMaster/slideLayout/theme/media：逐页按 `type` 选择匹配版式，并复用该版式的 title/body/pic 占位符几何；保留模板页面尺寸，标题、配色、页脚、字体规则不覆盖。
 - 无模板时用内置最小母版生成 16:9 可编辑 PPTX。
-- 长标题/多图/大表格用"左侧要点 + 右侧图"或单图布局（`two_content` 双栏 / `image` 图文）；控制字号，防止溢出与自动缩放。
-- 优先使用 python-pptx（若运行时可用）；否则用内置纯标准库 OOXML 写入器，二者输出等价可编辑。
+- 长标题/高密度要点自动降字号；多图/大表格用 `two_content` 双栏或 `image` 图文布局，防止溢出与过度自动缩放。
+- 每页页脚写入证据锚点，备注自动附上锚点与逐字引文；优先使用 python-pptx，否则用纯标准库 OOXML，二者输出等价可编辑。
 
-### 第 6 步 渲染并检查（脚本：`scripts/render_deck.py`）
+### 第 7 步 渲染并检查（脚本：`scripts/render_deck.py`）
 ```bash
 python scripts/render_deck.py --deck /app/output/deck.pptx --out /app/output [--dpi 120]
 ```
@@ -95,6 +105,7 @@ python scripts/write_result.py --case /input/case.json --out-dir /app/output \
   --change-record /app/work/change_record.json
 ```
 - `values.json` 显式填写 output_contract 的每个字段（如 deck 路径、evidence_map、notes 等）。
+- 只有 `quality_report.json` 无 `errors` 且渲染完成时才写 `status=ok`；否则写 `partial`，把未解决问题逐项列入 `uncertainty`。
 - 脚本会补齐 `case_id`、`status`、`sources`、`uncertainty`、`change_record`、`artifacts`，并**列出未能填写的契约字段**。
 - 状态只写真实情况：`ok`（全部完成）、`partial`（部分完成且已写明局限）、`failed`（关键步骤失败）。
 
@@ -122,7 +133,7 @@ python scripts/write_result.py --case /input/case.json --out-dir /app/output \
   {"id":"s01","type":"title","title":"A Sample Paper: Method and Results",
    "bullets":["Presenter","Date"],
    "notes":"Open with the one-line contribution.",
-   "evidence":{"source_type":"title/abstract","source_id":"title","section":"abstract","page":1,"confidence":"high"}}
+   "evidence":{"source_type":"paragraph","source_id":"title","section":"abstract","page":1,"confidence":"high"}}
 ]}
 ```
 调用：
@@ -140,4 +151,5 @@ python scripts/render_deck.py --deck /app/work/example.pptx --out /app/work
 5. 模板母版/版式/主题/页脚是否保留？
 6. 渲染 PDF/PNG 是否已生成且逐页检查过？
 7. `result.json` 是否包含 output_contract 全部字段 + case_id + status + sources + uncertainty + change_record？
-8. 任何 partial/failed 是否已写明具体局限与真实原因？
+8. `quality_report.json` 是否无 `errors`，且 `evidence_map.json` / `notes.md` 与实际页数一致？
+9. 任何 partial/failed 是否已写明具体局限与真实原因？
