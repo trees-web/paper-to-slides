@@ -10,7 +10,7 @@
       "title": "A Sample Paper: Method and Results",
       "bullets": ["Presenter", "Date"],
       "notes": "Open with the one-line contribution; state the research question.",
-      "evidence": {"source_type": "title/abstract", "source_id": "title", "section": "abstract", "page": 1, "confidence": "high"}
+      "evidence": {"source_type": "paragraph", "source_id": "title", "section": "abstract", "page": 1, "confidence": "high"}
     },
     {
       "id": "s02",
