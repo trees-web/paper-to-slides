@@ -10,10 +10,13 @@ Usage:
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import uuid
+import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SOFFICE_CANDIDATES = ["soffice", "libreoffice",
@@ -30,6 +33,73 @@ def which_soffice():
         if os.path.exists(c):
             return c
     return None
+
+
+def inspect_pptx(deck):
+    """Structural checks independent of whether LibreOffice rendering succeeds."""
+    report = {"pptx_slides": 0, "out_of_bounds": [], "notes_slides": 0, "parse_warning": None}
+    try:
+        with zipfile.ZipFile(deck) as z:
+            pres = ET.fromstring(z.read("ppt/presentation.xml"))
+            ns = {"p": "http://schemas.openxmlformats.org/presentationml/2006/main"}
+            size = pres.find("p:sldSz", ns)
+            if size is None:
+                return report
+            width, height = int(size.attrib["cx"]), int(size.attrib["cy"])
+            ids = pres.findall(".//p:sldId", ns)
+            report["pptx_slides"] = len(ids)
+            report["notes_slides"] = len([n for n in z.namelist() if re.match(r"ppt/notesSlides/notesSlide\d+\.xml$", n)])
+            for name in z.namelist():
+                if not re.match(r"ppt/slides/slide\d+\.xml$", name):
+                    continue
+                root = ET.fromstring(z.read(name))
+                for elem in root.iter():
+                    if not elem.tag.endswith("}xfrm"):
+                        continue
+                    off = next((c for c in elem if c.tag.endswith("}off")), None)
+                    ext = next((c for c in elem if c.tag.endswith("}ext")), None)
+                    if off is None or ext is None:
+                        continue
+                    try:
+                        x, y = int(off.attrib["x"]), int(off.attrib["y"])
+                        cx, cy = int(ext.attrib["cx"]), int(ext.attrib["cy"])
+                    except (KeyError, ValueError):
+                        continue
+                    # Ignore the empty group transform; flag real visible overflow only.
+                    if cx == 0 and cy == 0:
+                        continue
+                    if x < -1000 or y < -1000 or x + cx > width + 1000 or y + cy > height + 1000:
+                        report["out_of_bounds"].append({"part": name, "box": [x, y, cx, cy]})
+    except Exception as e:
+        report["parse_warning"] = str(e)
+    return report
+
+
+def pdf_pages(path):
+    pdfinfo = shutil.which("pdfinfo")
+    if pdfinfo and os.path.exists(path):
+        r = subprocess.run([pdfinfo, path], capture_output=True, text=True, errors="replace", timeout=60)
+        m = re.search(r"^Pages:\s+(\d+)", r.stdout, re.M)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def blank_png_pages(out, pngs):
+    """Conservative blank-page detector; skipped when Pillow is unavailable."""
+    try:
+        from PIL import Image, ImageStat
+    except Exception:
+        return []
+    blank = []
+    for rel in pngs:
+        try:
+            im = Image.open(os.path.join(out, rel)).convert("L")
+            if ImageStat.Stat(im).stddev[0] < 1.0:
+                blank.append(rel)
+        except Exception:
+            continue
+    return blank
 
 
 def main():
@@ -90,6 +160,24 @@ def main():
                 manifest["warnings"].append("pdftoppm failed: %s" % rr.stderr.strip()[:200])
         else:
             manifest["warnings"].append("pdftoppm not found; no PNG previews")
+
+    checks = inspect_pptx(args.deck)
+    checks["pdf_pages"] = pdf_pages(pdf_path) if manifest["pdf"] else None
+    checks["png_pages"] = len(manifest["pngs"])
+    checks["blank_pages"] = blank_png_pages(args.out, manifest["pngs"])
+    if checks["pptx_slides"] and checks["pdf_pages"] and checks["pptx_slides"] != checks["pdf_pages"]:
+        manifest["status"] = "partial"
+        manifest["warnings"].append("slide/PDF page mismatch: %d vs %d" % (checks["pptx_slides"], checks["pdf_pages"]))
+    if checks["pptx_slides"] and manifest["pngs"] and checks["pptx_slides"] != checks["png_pages"]:
+        manifest["status"] = "partial"
+        manifest["warnings"].append("slide/PNG page mismatch: %d vs %d" % (checks["pptx_slides"], checks["png_pages"]))
+    if checks["out_of_bounds"]:
+        manifest["warnings"].append("%d shapes extend beyond the slide canvas" % len(checks["out_of_bounds"]))
+    if checks["blank_pages"]:
+        manifest["warnings"].append("blank rendered pages: %s" % ", ".join(checks["blank_pages"]))
+    if checks["parse_warning"]:
+        manifest["warnings"].append("PPTX structural check failed: %s" % checks["parse_warning"])
+    manifest["checks"] = checks
 
     json.dump(manifest, open(os.path.join(args.out, "render_manifest.json"), "w", encoding="utf-8"),
               ensure_ascii=False, indent=2)
